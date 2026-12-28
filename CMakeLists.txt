@@ -17,6 +17,21 @@ add_executable(Try1
     main.cpp
     EngineViewport.h
     EngineViewport.cpp
+    Camera.h
+    Camera.cpp
+    resources.qrc
+    Mesh.h
+    Mesh.cpp
+    Transform.h
+    GameObject.h
+    GameObject.cpp
+    Shader.h
+    Shader.cpp
+    Texture.h
+    Texture.cpp
+    Material.h
+    Material.cpp
+
 )
 
 # Связываем вашу программу с модулями Qt

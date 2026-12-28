@@ -6,9 +6,15 @@
 #include <QOpenGLShaderProgram>
 #include <QElapsedTimer>
 #include <QTimer>
+#include <vector>
 
 #include <QKeyEvent>
 #include <QMouseEvent>
+
+#include "Camera.h"
+#include "Mesh.h"
+#include "GameObject.h"
+#include "Shader.h"
 
 class EngineViewport : public QOpenGLWidget, protected QOpenGLFunctions_4_1_Core {
     Q_OBJECT
@@ -21,6 +27,7 @@ protected:
     void initializeGL() override;
     void resizeGL(int w, int h) override;
     void paintGL() override;
+    //void focusOutEvent(QFocusEvent* event) override;
 
 public slots:
     // Эти функции Qt будет вызывать автоматически, когда мы будем двигать UI элементы
@@ -39,7 +46,7 @@ private:
     void updatePhysics(double dt);
     void renderScene(double alpha);
 
-    float rotationSpeed = 45.0f; // Начальная скорость (градусов в секунду)
+    float rotationSpeed = 0.0f; // Начальная скорость (градусов в секунду)
     float farPlane = 100.0f;
 
     QPoint CenterPoint() const;
@@ -50,24 +57,23 @@ private:
     double accumulator = 0.0;
     const double FIXED_DT = 1.0 / 60.0; // Логика обновляется 60 раз в секунду
 
-    // Данные для физики (угол вращения)
-    float prevAngle = 0.0f;
-    float currentAngle = 0.0f;
+    std::vector<GameObject*> m_sceneObjects;
 
     // Объекты OpenGL
-    QOpenGLShaderProgram* shaderProgram = nullptr;
-    unsigned int VAO = 0;
+    Shader* shaderProgram = nullptr;
+
+    /*unsigned int VAO = 0;
     unsigned int VBO = 0;
 
-    QVector3D cameraPos = QVector3D(0.0f, 0.0f, 0.0f); // Камера изначально в центре
-    float cameraYaw = -90.0f;  // Поворот влево-вправо (смотрим вперед по умолчанию)
-    float cameraPitch = 0.0f;
+    unsigned int textureID = 0;*/
+    Mesh* cubeMesh = nullptr;
+
+    Camera* m_camera = nullptr;
 
     bool keys[1024] = { false };
 
     // Для расчета движения мыши
     QPoint lastMousePos;
-    //bool firstMouse = true;
     bool cursor_captured = false;
 };
 

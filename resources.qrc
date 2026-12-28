@@ -1,0 +1,7 @@
+<RCC>
+    <qresource prefix="/">
+        <file>container.jpg</file>
+        <file>basic.vert</file>
+        <file>basic.frag</file>
+    </qresource>
+</RCC>

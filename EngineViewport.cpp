@@ -5,37 +5,79 @@
 #include <QCursor>
 #include <QApplication>
 
+//#include <iostream>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
+// Сигнатура функции ClipCursor из официальной документации Microsoft
+typedef BOOL(WINAPI* PFN_ClipCursor)(const RECT*);
+
+void SafeClipCursor(const RECT* lpRect) {
+    // Динамически загружаем системную библиотеку, где живет управление курсором
+    HMODULE hUser32 = GetModuleHandleA("user32.dll");
+    if (hUser32) {
+        // Ищем адрес функции по её классическому системному имени "ClipCursor"
+        PFN_ClipCursor pClipCursor = (PFN_ClipCursor)GetProcAddress(hUser32, "ClipCursor");
+        if (pClipCursor) {
+            pClipCursor(lpRect); // Вызываем системную функцию напрямую в обход компилятора
+        }
+    }
+}
+#endif
+
 // Исходный код вершинного шейдера (задает координаты)
 const char* vertexShaderSource = R"(
     #version 410 core
     layout (location = 0) in vec3 aPos;
+    layout (location = 1) in vec2 aTexCoord; // Новый атрибут!
+
+    out vec2 TexCoord; // Передаем координаты во фрагментный шейдер
+
     uniform mat4 transform;
+
     void main() {
         gl_Position = transform * vec4(aPos, 1.0);
+        TexCoord = aTexCoord; // Просто пробрасываем данные дальше
     }
 )";
 
-// Исходный код фрагментного шейдера (задает цвет пикселей)
+// Фрагментный шейдер (красит пиксели на основе картинки)
 const char* fragmentShaderSource = R"(
     #version 410 core
     out vec4 FragColor;
+
+    in vec2 TexCoord; // Получаем координаты из вершинного шейдера
+
+    uniform sampler2D ourTexture; // Наша текстура (объект-сэмплер)
+
     void main() {
-        FragColor = vec4(1.0, 0.5, 0.2, 1.0); // Оранжевый цвет (RGBA)
+        // Читаем цвет пикселя из текстуры ourTexture по координатам TexCoord
+        FragColor = texture(ourTexture, TexCoord);
     }
 )";
 
 EngineViewport::EngineViewport(QWidget* parent) : QOpenGLWidget(parent) {
     setFocusPolicy(Qt::StrongFocus); // Разрешаем виджету принимать фокус клавиатуры
     setMouseTracking(true);          // Ловим движения мыши, даже если кнопки не зажаты
+
+    m_camera = new Camera(QVector3D(0.0f, 0.0f, 3.5f));
+
     timer.start();
 }
 
 EngineViewport::~EngineViewport() {
+    for (auto* obj : m_sceneObjects) {
+        delete obj;
+    }
+    m_sceneObjects.clear();
     makeCurrent(); // Активируем контекст OpenGL перед удалением ресурсов из GPU
-    glDeleteVertexArrays(1, &VAO);
-    glDeleteBuffers(1, &VBO);
     delete shaderProgram;
+    delete cubeMesh;
     doneCurrent();
+
+    delete m_camera;
 }
 
 void EngineViewport::initializeGL() {
@@ -43,44 +85,70 @@ void EngineViewport::initializeGL() {
     glEnable(GL_DEPTH_TEST);     // Включаем Z-буфер глубины
 
     // 1. Создаем и компилируем шейдерную программу
-    shaderProgram = new QOpenGLShaderProgram(this);
-    shaderProgram->addShaderFromSourceCode(QOpenGLShader::Vertex, vertexShaderSource);
-    shaderProgram->addShaderFromSourceCode(QOpenGLShader::Fragment, fragmentShaderSource);
-    shaderProgram->link();
+    shaderProgram = new Shader(":/basic.vert", ":/basic.frag");
 
-    // 2. Координаты вершин треугольника (X, Y, Z) в пределах от -1.0 до 1.0
-    float vertices[] = {
-        -0.5f, -0.5f, -0.5f,  0.5f, -0.5f, -0.5f,  0.5f,  0.5f, -0.5f,
-        0.5f,  0.5f, -0.5f, -0.5f,  0.5f, -0.5f, -0.5f, -0.5f, -0.5f,
+    float cubeVertices[] = {
+        // Координаты позиций // Текстурные координаты (U, V)
+        // Задняя грань
+        -0.5f, -0.5f, -0.5f,  0.0f, 0.0f,
+        0.5f, -0.5f, -0.5f,  1.0f, 0.0f,
+        0.5f,  0.5f, -0.5f,  1.0f, 1.0f,
+        0.5f,  0.5f, -0.5f,  1.0f, 1.0f,
+        -0.5f,  0.5f, -0.5f,  0.0f, 1.0f,
+        -0.5f, -0.5f, -0.5f,  0.0f, 0.0f,
 
-        -0.5f, -0.5f,  0.5f,  0.5f, -0.5f,  0.5f,  0.5f,  0.5f,  0.5f,
-        0.5f,  0.5f,  0.5f, -0.5f,  0.5f,  0.5f, -0.5f, -0.5f,  0.5f,
+        // Передняя грань
+        -0.5f, -0.5f,  0.5f,  0.0f, 0.0f,
+        0.5f, -0.5f,  0.5f,  1.0f, 0.0f,
+        0.5f,  0.5f,  0.5f,  1.0f, 1.0f,
+        0.5f,  0.5f,  0.5f,  1.0f, 1.0f,
+        -0.5f,  0.5f,  0.5f,  0.0f, 1.0f,
+        -0.5f, -0.5f,  0.5f,  0.0f, 0.0f,
 
-        -0.5f,  0.5f,  0.5f, -0.5f,  0.5f, -0.5f, -0.5f, -0.5f, -0.5f,
-        -0.5f, -0.5f, -0.5f, -0.5f, -0.5f,  0.5f, -0.5f,  0.5f,  0.5f,
+        // Левая грань
+        -0.5f,  0.5f,  0.5f,  1.0f, 0.0f,
+        -0.5f,  0.5f, -0.5f,  1.0f, 1.0f,
+        -0.5f, -0.5f, -0.5f,  0.0f, 1.0f,
+        -0.5f, -0.5f, -0.5f,  0.0f, 1.0f,
+        -0.5f, -0.5f,  0.5f,  0.0f, 0.0f,
+        -0.5f,  0.5f,  0.5f,  1.0f, 0.0f,
 
-        0.5f,  0.5f,  0.5f,  0.5f,  0.5f, -0.5f,  0.5f, -0.5f, -0.5f,
-        0.5f, -0.5f, -0.5f,  0.5f, -0.5f,  0.5f,  0.5f,  0.5f,  0.5f,
+        // Правая грань
+        0.5f,  0.5f,  0.5f,  1.0f, 0.0f,
+        0.5f,  0.5f, -0.5f,  1.0f, 1.0f,
+        0.5f, -0.5f, -0.5f,  0.0f, 1.0f,
+        0.5f, -0.5f, -0.5f,  0.0f, 1.0f,
+        0.5f, -0.5f,  0.5f,  0.0f, 0.0f,
+        0.5f,  0.5f,  0.5f,  1.0f, 0.0f,
 
-        -0.5f, -0.5f, -0.5f,  0.5f, -0.5f, -0.5f,  0.5f, -0.5f,  0.5f,
-        0.5f, -0.5f,  0.5f, -0.5f, -0.5f,  0.5f, -0.5f, -0.5f, -0.5f,
+        // Нижняя грань
+        -0.5f, -0.5f, -0.5f,  0.0f, 1.0f,
+        0.5f, -0.5f, -0.5f,  1.0f, 1.0f,
+        0.5f, -0.5f,  0.5f,  1.0f, 0.0f,
+        0.5f, -0.5f,  0.5f,  1.0f, 0.0f,
+        -0.5f, -0.5f,  0.5f,  0.0f, 0.0f,
+        -0.5f, -0.5f, -0.5f,  0.0f, 1.0f,
 
-        -0.5f,  0.5f, -0.5f,  0.5f,  0.5f, -0.5f,  0.5f,  0.5f,  0.5f,
-        0.5f,  0.5f,  0.5f, -0.5f,  0.5f,  0.5f, -0.5f,  0.5f, -0.5f
+        // Верхняя грань
+        -0.5f,  0.5f, -0.5f,  0.0f, 1.0f,
+        0.5f,  0.5f, -0.5f,  1.0f, 1.0f,
+        0.5f,  0.5f,  0.5f,  1.0f, 0.0f,
+        0.5f,  0.5f,  0.5f,  1.0f, 0.0f,
+        -0.5f,  0.5f,  0.5f,  0.0f, 0.0f,
+        -0.5f,  0.5f, -0.5f,  0.0f, 1.0f
     };
 
-    // 3. Выделяем память на видеокарте и настраиваем "паспорт" VAO
-    glGenVertexArrays(1, &VAO);
-    glGenBuffers(1, &VBO);
+    cubeMesh = new Mesh(cubeVertices, 36, ":/container.jpg", true);
 
-    glBindVertexArray(VAO);
+    GameObject* floorObj = new GameObject("Floor", cubeMesh);
+    floorObj->transform.position = QVector3D(0.0f, -1.5f, 0.0f);
+    floorObj->transform.scale = QVector3D(10.0f, 0.2f, 10.0f); // Растягиваем куб в плоский пол
+    m_sceneObjects.push_back(floorObj);
 
-    glBindBuffer(GL_ARRAY_BUFFER, VBO);
-    glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STATIC_DRAW);
-
-    // Объясняем видеокарте структуру байт: 0-й атрибут, 3 float на вершину
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void*)0);
-    glEnableVertexAttribArray(0);
+    GameObject* spinningCube = new GameObject("Cube1", cubeMesh);
+    spinningCube->transform.position = QVector3D(0.0f, 0.5f, 0.0f);
+    spinningCube->rotationSpeed = QVector3D(22.5f, 45.0f, 0.0f);
+    m_sceneObjects.push_back(spinningCube);
 
     timer.restart();
 
@@ -102,69 +170,45 @@ void EngineViewport::paintGL() {
 }
 
 void EngineViewport::updatePhysics(double dt) {
-    // Вращаем треугольник со скоростью 90 градусов в секунду строго в физическом тике
-    currentAngle += rotationSpeed * static_cast<float>(dt);
+    float delta = static_cast<float>(dt);
 
-    // СЧИТАЕМ НАПРАВЛЕНИЕ ВЗГЛЯДА КАМЕРЫ (Математика из Категории 1)
-    // Переводим углы Эйлера в трехмерный вектор направления (Front)
-    QVector3D front;
-    front.setX(cos(qDegreesToRadians(cameraYaw)) * cos(qDegreesToRadians(cameraPitch)));
-    front.setY(sin(qDegreesToRadians(cameraPitch)));
-    front.setZ(sin(qDegreesToRadians(cameraYaw)) * cos(qDegreesToRadians(cameraPitch)));
-    front.normalize();
-
-    float cameraSpeed = 2.5f * static_cast<float>(dt); // Скорость полета
+    // Обновляем состояние каждого элемента на сцене
+    for (auto* entity : m_sceneObjects) {
+        entity->update(delta);
+    }
 
     // Движение вперед-назад
-    if (keys[Qt::Key_W]) cameraPos += front * cameraSpeed;
-    if (keys[Qt::Key_S]) cameraPos -= front * cameraSpeed;
-
-    // Движение влево-вправо (используем векторное произведение с вектором "Верх" для шага вбок)
-    QVector3D right = QVector3D::crossProduct(front, QVector3D(0.0f, 1.0f, 0.0f)).normalized();
-    if (keys[Qt::Key_A]) cameraPos -= right * cameraSpeed;
-    if (keys[Qt::Key_D]) cameraPos += right * cameraSpeed;
+    if (keys[Qt::Key_W]) m_camera->ProcessKeyboard(CameraMovement::FORWARD, static_cast<float>(dt));
+    if (keys[Qt::Key_S]) m_camera->ProcessKeyboard(CameraMovement::BACKWARD, static_cast<float>(dt));
+    if (keys[Qt::Key_A]) m_camera->ProcessKeyboard(CameraMovement::LEFT, static_cast<float>(dt));
+    if (keys[Qt::Key_D]) m_camera->ProcessKeyboard(CameraMovement::RIGHT, static_cast<float>(dt));
 }
 
 void EngineViewport::renderScene(double alpha) {
     glClearColor(0.15f, 0.15f, 0.18f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
-    float renderAngle = prevAngle * (1.0f - alpha) + currentAngle * alpha;
-
-    // 1. МАТРИЦА МОДЕЛИ: Куб просто стоит в центре мира (0,0,0) и крутится
-    QMatrix4x4 model;
-    model.setToIdentity();
-    model.rotate(renderAngle, 0.5f, 1.0f, 0.0f);
-
     // 2. МАТРИЦА ВИДА (НАША КАМЕРА): Рассчитываем взгляд (Категория 1)
-    QMatrix4x4 view;
-    view.setToIdentity();
-
-    // Пересчитываем вектор взгляда для текущего кадра рендера
-    QVector3D front;
-    front.setX(cos(qDegreesToRadians(cameraYaw)) * cos(qDegreesToRadians(cameraPitch)));
-    front.setY(sin(qDegreesToRadians(cameraPitch)));
-    front.setZ(sin(qDegreesToRadians(cameraYaw)) * cos(qDegreesToRadians(cameraPitch)));
-    front.normalize();
-
-    // Полезный метод Qt: принимает (Где камера, Куда смотрит, Где верх)
-    // Сдвигаем цель взгляда на -3.5 по Z изначально, чтобы куб оказался перед нами
-    view.lookAt(cameraPos + QVector3D(0.0f, 0.0f, 3.5f), cameraPos + QVector3D(0.0f, 0.0f, 3.5f) + front, QVector3D(0.0f, 1.0f, 0.0f));
+    QMatrix4x4 view = m_camera->GetViewMatrix();
+    //view.setToIdentity();
 
     // 3. МАТРИЦА ПРОЕКЦИИ
     QMatrix4x4 projection;
     projection.setToIdentity();
     float aspectRatio = static_cast<float>(width()) / std::max(1, height());
-    projection.perspective(45.0f, aspectRatio, 0.1f, 100.0f);
+    projection.perspective(45.0f, aspectRatio, 0.1f, farPlane);
 
     // Собираем конвейер
-    QMatrix4x4 transform = projection * view * model;
+    QMatrix4x4 viewProj = projection * view;
 
     shaderProgram->bind();
-    shaderProgram->setUniformValue("transform", transform);
+    float interpAlpha = static_cast<float>(alpha);
 
-    glBindVertexArray(VAO);
-    glDrawArrays(GL_TRIANGLES, 0, 36);
+    for (auto* entity : m_sceneObjects) {
+        entity->draw(shaderProgram, viewProj, interpAlpha);
+    }
+
+    shaderProgram->release();
 }
 
 void EngineViewport::gameLoop() {
@@ -176,7 +220,6 @@ void EngineViewport::gameLoop() {
 
     // 2. Стабильный шаг физики
     while (accumulator >= FIXED_DT) {
-        prevAngle = currentAngle;
         updatePhysics(FIXED_DT);
         accumulator -= FIXED_DT;
     }
@@ -186,7 +229,7 @@ void EngineViewport::gameLoop() {
 }
 
 void EngineViewport::setRotationSpeed(int speed) {
-    this->rotationSpeed = static_cast<float>(speed);
+    m_sceneObjects[1]->rotationSpeed = QVector3D(speed * 0.5f, speed, 0.0f);
 }
 
 void EngineViewport::setFarPlane(double farValue) {
@@ -196,24 +239,34 @@ void EngineViewport::setFarPlane(double farValue) {
 void EngineViewport::keyPressEvent(QKeyEvent* event) {
     if (cursor_captured && event->key() == Qt::Key_Escape) {
         this->releaseMouse();
-        //unsetCursor(); // Возвращаем обычную стрелочку мыши
+        unsetCursor(); // Возвращаем обычную стрелочку мыши
         cursor_captured = false;
+#ifdef _WIN32
+        SafeClipCursor(NULL); // Снимаем ограничение с курсора
+#endif
         return;
     }
 
-    if (cursor_captured) return;
+    if (!cursor_captured) return;
 
-    if (event->key() >= 0 && event->key() < 1024) {
-        keys[event->key()] = true; // Запоминаем, что клавиша зажата
-    }
+    int key = event->key();
+    QString text = event->text().toLower(); // Переводим в нижний регистр (маленькие буквы)
+
+    // Проверяем английские коды ИЛИ русские символы в text()
+    if (key == Qt::Key_W || text == "ц") keys[Qt::Key_W] = true;
+    if (key == Qt::Key_A || text == "ф") keys[Qt::Key_A] = true;
+    if (key == Qt::Key_S || text == "ы") keys[Qt::Key_S] = true;
+    if (key == Qt::Key_D || text == "в") keys[Qt::Key_D] = true;
 }
 
 void EngineViewport::keyReleaseEvent(QKeyEvent* event) {
-    if (cursor_captured && event->key() != Qt::Key_Escape) return;
+    int key = event->key();
+    QString text = event->text().toLower();
 
-    if (event->key() >= 0 && event->key() < 1024) {
-        keys[event->key()] = false; // Клавиша отпущена
-    }
+    if (key == Qt::Key_W || text == "ц") keys[Qt::Key_W] = false;
+    if (key == Qt::Key_A || text == "ф") keys[Qt::Key_A] = false;
+    if (key == Qt::Key_S || text == "ы") keys[Qt::Key_S] = false;
+    if (key == Qt::Key_D || text == "в") keys[Qt::Key_D] = false;
 }
 
 QPoint EngineViewport::CenterPoint() const {
@@ -235,32 +288,21 @@ QPoint EngineViewport::CenterPoint() const {
 }
 
 void EngineViewport::mouseMoveEvent(QMouseEvent* event) {
-    //[[maybe_unused]] bool setting_cursor_pos = false;
 
     if (!cursor_captured) return;
     // Если это первый кадр — просто запоминаем позицию мыши без рывка камеры
 
-    QPoint center = CenterPoint();
     // Считаем разницу, на сколько пикселей сдвинулась мышь
-    float xOffset = event->pos().x() - center.x();
-    float yOffset = center.y() - event->pos().y(); // Переворачиваем Y, так как в окнах он идет сверху вниз
-    //lastMousePos = event->pos();
+
+    float xOffset = event->pos().x() - width() / 2;
+    float yOffset = height() / 2 - event->pos().y(); // Переворачиваем Y, так как в окнах он идет сверху вниз
 
     if (xOffset == 0 && yOffset == 0) {
         QCursor::setPos(CenterPoint());
         return;
     }
 
-    float sensitivity = 0.1f; // Чувствительность мыши
-    xOffset *= sensitivity;
-    yOffset *= sensitivity;
-
-    cameraYaw   += xOffset;
-    cameraPitch += yOffset;
-
-    // Ограничиваем наклон вверх-вниз, чтобы не перевернуться вниз головой
-    if (cameraPitch > 89.0f)  cameraPitch = 89.0f;
-    if (cameraPitch < -89.0f) cameraPitch = -89.0f;
+    m_camera->ProcessMouseMovement(xOffset, yOffset);
 
     QCursor::setPos(CenterPoint());
 }
@@ -271,13 +313,33 @@ void EngineViewport::mousePressEvent(QMouseEvent* event) {
         cursor_captured = true;
         // Скрываем курсор и привязываем его к нашему 3D-окну
 
-        //setCursor(Qt::BlankCursor);
-        this->grabMouse();
-        this->setFocus(Qt::MouseFocusReason);
+        setCursor(Qt::BlankCursor);
+        this->setFocus(Qt::MouseFocusReason); // должна стоять раньше чем
+        this->grabMouse();                    // <- эта
 
         // Центрируем курсор в нашем окне при первом клике
         QCursor::setPos(CenterPoint());
 
+#ifdef _WIN32
+        QPoint topLeft = mapToGlobal(QPoint(0, 0));
+        QPoint bottomRight = mapToGlobal(QPoint(width(), height()));
+
+        RECT rect;
+        rect.left = topLeft.x();
+        rect.top = topLeft.y();
+        rect.right = bottomRight.x();
+        rect.bottom = bottomRight.y();
+
+        SafeClipCursor(&rect); // Используем нашу безопасную обертку
+#endif
+
         //lastMousePos = CenterPoint();
     }
 }
+
+/*void EngineViewport::focusOutEvent(QFocusEvent* event) { // iweujhfiwueqwdqw3ed
+    std::cout << "focusOutEvent" << std::endl;
+    if (cursor_captured) {
+        this->setFocus(Qt::MouseFocusReason);
+    }
+}*/
